@@ -1,0 +1,41 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Smarteefi Cloud",
+        "description": "Sign in with your Smarteefi app account. Control goes through the Smarteefi cloud, so devices can be on any network.",
+        "data": {
+          "email": "Smarteefi email",
+          "password": "Smarteefi password",
+          "scan_interval": "Polling interval (seconds)"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate Smarteefi Cloud",
+        "description": "Enter the current Smarteefi password for {email}.",
+        "data": {
+          "password": "Smarteefi password"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Smarteefi rejected the email or password.",
+      "cannot_connect": "Could not reach the Smarteefi cloud.",
+      "unknown": "Unexpected error."
+    },
+    "abort": {
+      "already_configured": "This Smarteefi account is already configured.",
+      "reauth_successful": "Re-authentication was successful."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Smarteefi Cloud options",
+        "data": {
+          "scan_interval": "Polling interval (seconds)"
+        }
+      }
+    }
+  }
+}

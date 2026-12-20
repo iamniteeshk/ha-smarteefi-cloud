@@ -1,0 +1,12 @@
+{
+  "domain": "smarteefi_cloud",
+  "name": "Smarteefi Cloud",
+  "codeowners": ["@iamniteeshk"],
+  "config_flow": true,
+  "documentation": "https://github.com/iamniteeshk/ha-smarteefi-cloud",
+  "integration_type": "hub",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/iamniteeshk/ha-smarteefi-cloud/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}
