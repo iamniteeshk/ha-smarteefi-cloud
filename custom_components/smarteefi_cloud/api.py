@@ -40,6 +40,7 @@ from .const import (
     FAN_NAME_EXCLUDE,
     FAN_NAME_KEYWORDS,
     FAN_SPEED_COUNT,
+    STATUS_CONCURRENCY,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -56,9 +57,6 @@ _HEADERS = {
         "(KHTML, like Gecko) Version/15.1 Safari/605.1.15"
     ),
 }
-
-_AUTH_HINTS = ("token", "login", "auth", "session", "credential", "unauthori")
-
 
 class SmarteefiError(Exception):
     """Base error."""
@@ -261,24 +259,23 @@ def _extract_speed(item: dict[str, Any]) -> int | None:
 
 def parse_get_status(payload: dict[str, Any]) -> dict[str, Any]:
     """Parse /device/getstatus for one board."""
+    offline = to_int(payload.get("major_ecode")) == OFFLINE_ECODE
     return {
-        "statusmap": to_int(payload.get("statusmap")),
-        "speed": _extract_speed(payload),
-        "offline": False,
+        "statusmap": None if offline else to_int(payload.get("statusmap")),
+        "speed": None if offline else _extract_speed(payload),
+        "offline": offline,
     }
 
 
-def _looks_like_auth_failure(data: dict[str, Any]) -> bool:
-    text = " ".join(
-        str(data.get(k, "")) for k in ("result", "msg", "message", "reason", "error", "error_desc")
-    ).lower()
-    return any(h in text for h in _AUTH_HINTS)
+_SECRET_KEYS = frozenset(
+    {"password", "access_token", "hatoken", "token", "email", "passwd"}
+)
 
 
 def _redact(body: Any) -> Any:
     if isinstance(body, dict):
         return {
-            k: ("********" if k in ("password", "access_token", "hatoken") else _redact(v))
+            k: ("********" if str(k).lower() in _SECRET_KEYS else _redact(v))
             for k, v in body.items()
         }
     if isinstance(body, list):
@@ -436,41 +433,102 @@ class SmarteefiCloudApi:
     async def get_cached_status(
         self, channels: list[SmarteefiChannel]
     ) -> dict[str, dict[str, Any]]:
-        """Return {serial: {statusmap, speed, offline}} for all boards.
+        """Return cloud-cached {serial: {statusmap, speed, offline}} for boards.
 
-        Tries the bulk /device/cachedstatus endpoint first and falls back to
-        per-board /device/getstatus for any serial that is missing.
+        Used only as a fallback when live /device/getstatus fails with a
+        network or timeout error. Cached values can lag behind wall-switch
+        toggles on Smarteefi Cloud v3.
+        """
+        if not channels:
+            return {}
+        devlist = [{"serial": c.serial, "map": c.switch_map} for c in channels]
+        data = await self._authed(
+            "/device/cachedstatus",
+            lambda t: {"access_token": t, "devlist": devlist},
+        )
+        return parse_cached_status(data)
+
+    async def async_get_live_status(
+        self, channels: list[SmarteefiChannel]
+    ) -> dict[str, dict[str, Any]]:
+        """Poll live /device/getstatus (switchmap 255) for every board.
+
+        Matches the maintained Homebridge clients: live status is required
+        because /device/cachedstatus can return stale Cloud v3 state and
+        overwrite recent Home Assistant toggles. Boards are queried
+        concurrently with a bounded semaphore. /device/cachedstatus is used
+        only for boards whose live call failed with a network or timeout
+        error. Device-offline (major_ecode 6) does not trigger re-login.
         """
         serials = sorted({c.serial for c in channels})
         result: dict[str, dict[str, Any]] = {}
         if not serials:
             return result
-        devlist = [{"serial": c.serial, "map": c.switch_map} for c in channels]
-        try:
-            data = await self._authed(
-                "/device/cachedstatus",
-                lambda t: {"access_token": t, "devlist": devlist},
-            )
-            result = parse_cached_status(data)
-        except SmarteefiAuthError:
-            raise
-        except SmarteefiError as err:
-            _LOGGER.debug("cachedstatus unavailable (%s); using getstatus", err)
 
-        missing = [s for s in serials if s not in result or result[s]["statusmap"] is None]
-        for serial in missing:
+        semaphore = asyncio.Semaphore(STATUS_CONCURRENCY)
+        cache_fallback: list[str] = []
+
+        async def _fetch_board(serial: str) -> None:
+            async with semaphore:
+                try:
+                    data = await self.get_status(serial, ALL_CHANNELS_MAP)
+                except SmarteefiAuthError:
+                    raise
+                except SmarteefiConnectionError as err:
+                    _LOGGER.debug(
+                        "Live getstatus failed for a board (%s); will try cachedstatus",
+                        err,
+                    )
+                    cache_fallback.append(serial)
+                    return
+                except SmarteefiError as err:
+                    _LOGGER.debug("Live getstatus API error for a board: %s", err)
+                    result[serial] = {
+                        "statusmap": None,
+                        "speed": None,
+                        "offline": True,
+                    }
+                    return
+
+            parsed = parse_get_status(data)
+            if parsed["offline"] or str(data.get("result", "")).lower() != "success":
+                result[serial] = {"statusmap": None, "speed": None, "offline": True}
+                return
+            if parsed["statusmap"] is None:
+                result[serial] = {"statusmap": None, "speed": None, "offline": True}
+                return
+            parsed["offline"] = False
+            result[serial] = parsed
+
+        outcomes = await asyncio.gather(
+            *(_fetch_board(serial) for serial in serials),
+            return_exceptions=True,
+        )
+        for outcome in outcomes:
+            if isinstance(outcome, SmarteefiAuthError):
+                raise outcome
+            if isinstance(outcome, Exception):
+                raise outcome
+
+        if cache_fallback:
+            fallback_channels = [c for c in channels if c.serial in cache_fallback]
+            cached: dict[str, dict[str, Any]] = {}
             try:
-                data = await self.get_status(serial)
+                cached = await self.get_cached_status(fallback_channels)
             except SmarteefiAuthError:
                 raise
             except SmarteefiError as err:
-                _LOGGER.debug("getstatus failed for %s: %s", serial, err)
-                result[serial] = {"statusmap": None, "speed": None, "offline": True}
-                continue
-            if str(data.get("result", "")).lower() != "success":
-                result[serial] = {"statusmap": None, "speed": None, "offline": True}
-                continue
-            result[serial] = parse_get_status(data)
+                _LOGGER.debug("cachedstatus fallback unavailable (%s)", err)
+            for serial in cache_fallback:
+                board = cached.get(serial)
+                if board and board.get("statusmap") is not None:
+                    result[serial] = board
+                else:
+                    result[serial] = {
+                        "statusmap": None,
+                        "speed": None,
+                        "offline": True,
+                    }
         return result
 
     async def set_status(

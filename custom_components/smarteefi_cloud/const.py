@@ -8,13 +8,16 @@ DOMAIN: Final = "smarteefi_cloud"
 
 CONF_SCAN_INTERVAL: Final = "scan_interval"
 DEFAULT_SCAN_INTERVAL: Final = 30
-MIN_SCAN_INTERVAL: Final = 15
+MIN_SCAN_INTERVAL: Final = 10
 MAX_SCAN_INTERVAL: Final = 300
 
 MANUFACTURER: Final = "Smarteefi"
 
 # Bitmask that asks getstatus for every channel of a board at once.
 ALL_CHANNELS_MAP: Final = 255
+
+# Cap concurrent live /device/getstatus calls so a large home cannot stampede the cloud.
+STATUS_CONCURRENCY: Final = 5
 
 FAN_SPEED_COUNT: Final = 4
 

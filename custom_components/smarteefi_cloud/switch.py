@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from . import SmarteefiConfigEntry
+from . import SmarteefiConfigEntry, coordinator_from_entry
 from .api import SmarteefiError
 from .entity import SmarteefiBaseEntity
 
@@ -20,7 +20,7 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Smarteefi switches, plugs and relays."""
-    coordinator = entry.runtime_data
+    coordinator = coordinator_from_entry(hass, entry)
     async_add_entities(
         SmarteefiSwitch(coordinator, ch)
         for ch in coordinator.data.channels
