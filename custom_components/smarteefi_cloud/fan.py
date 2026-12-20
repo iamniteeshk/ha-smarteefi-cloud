@@ -9,11 +9,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from . import SmarteefiConfigEntry
+from . import SmarteefiConfigEntry, coordinator_from_entry
 from .api import SmarteefiError, percentage_to_speed, speed_to_percentage
 from .const import FAN_SPEED_COUNT
 from .entity import SmarteefiBaseEntity
-
 
 
 async def async_setup_entry(
@@ -22,7 +21,7 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Smarteefi fan controllers."""
-    coordinator = entry.runtime_data
+    coordinator = coordinator_from_entry(hass, entry)
     async_add_entities(
         SmarteefiFan(coordinator, ch)
         for ch in coordinator.data.channels

@@ -31,6 +31,8 @@ from .const import (
     CONF_SCAN_INTERVAL,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    MAX_SCAN_INTERVAL,
+    MIN_SCAN_INTERVAL,
     OPTIMISTIC_GRACE_SECONDS,
 )
 
@@ -55,13 +57,20 @@ class SmarteefiCoordinator(DataUpdateCoordinator[SmarteefiData]):
         interval = entry.options.get(
             CONF_SCAN_INTERVAL, entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
         )
-        super().__init__(
-            hass,
-            _LOGGER,
-            config_entry=entry,
-            name=DOMAIN,
-            update_interval=timedelta(seconds=int(interval)),
-        )
+        try:
+            interval = int(interval)
+        except (TypeError, ValueError):
+            interval = DEFAULT_SCAN_INTERVAL
+        interval = max(MIN_SCAN_INTERVAL, min(MAX_SCAN_INTERVAL, interval))
+        init_kwargs = {
+            "name": DOMAIN,
+            "update_interval": timedelta(seconds=int(interval)),
+        }
+        try:
+            # HA 2024.12+ requires an explicit config_entry; earlier releases reject it.
+            super().__init__(hass, _LOGGER, config_entry=entry, **init_kwargs)
+        except TypeError:
+            super().__init__(hass, _LOGGER, **init_kwargs)
         self.entry = entry
         self.api = SmarteefiCloudApi(
             async_get_clientsession(hass),
@@ -99,9 +108,15 @@ class SmarteefiCoordinator(DataUpdateCoordinator[SmarteefiData]):
 
     async def _async_update_data(self) -> SmarteefiData:
         try:
-            if time.monotonic() - self._devices_loaded_at > DEVICE_REFRESH_SECONDS:
+            # HA 2024.1 does not call DataUpdateCoordinator._async_setup.
+            if not self.api.is_logged_in:
+                await self.api.login()
+            if (
+                self._devices_loaded_at == 0.0
+                or time.monotonic() - self._devices_loaded_at > DEVICE_REFRESH_SECONDS
+            ):
                 await self._refresh_devices()
-            boards = await self.api.get_cached_status(self._channels)
+            boards = await self.api.async_get_live_status(self._channels)
         except SmarteefiAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except SmarteefiConnectionError as err:
